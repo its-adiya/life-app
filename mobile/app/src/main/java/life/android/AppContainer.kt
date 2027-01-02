@@ -96,7 +96,7 @@ class AppContainer(context: Context) {
 
     internal fun networkAvailable() {
         checkSession()
-        repository.reconnectRealtime()
+        repository.recoverConnection()
     }
 
     internal fun checkSession(rejectedAccess: String? = null) {
@@ -123,7 +123,7 @@ class AppContainer(context: Context) {
                 return true
             }
             is SecurityState.Active -> return security.issuerAvailable
-            SecurityState.GoogleVerified -> return true
+            is SecurityState.GoogleVerified -> return true
             else -> return false
         }
     }
@@ -145,16 +145,21 @@ class AppContainer(context: Context) {
             }
             return
         }
-        if (previous?.id != device.id) {
+        val newDevice = previous?.id != device.id
+        if (newDevice) {
             if (prefs.smsEnrollment != device.id) prefs.smsEnrollment = device.id
             prefs.initializeOnboarding(existingCredentials = true, life.android.sms.SmsInbox(app).hasReadPermission())
             repository.start()
             repository.onResume()
             quickCommands.credentialsSaved()
             recoverSms()
+        } else if (previous.expiresAt <= SystemClock.elapsedRealtime()) {
+            // Deep sleep can delay the expiry timer until after renewal. Catch
+            // up on interrupted reads without replacing the same device's state.
+            repository.onResume()
         }
         SecurityMaintenanceWorker.enqueue(app, device.expiresAt)
-        refreshListenNotification(force = previous?.id != device.id)
+        refreshListenNotification(force = newDevice)
         expires = securityScope.launch {
             delay(SecuritySession.renewalDelay(device.expiresAt, SystemClock.elapsedRealtime()))
             checkSession()

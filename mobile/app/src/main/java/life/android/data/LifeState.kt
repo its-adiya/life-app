@@ -45,3 +45,10 @@ fun LifeState.liveOrNull(): LiveStatus? = when (this) {
     is LifeState.Ready -> live
     else -> null
 }
+
+// There may be no Pusher socket yet if the very first snapshot failed.
+internal fun LifeState.needsRecovery(): Boolean = when (this) {
+    is LifeState.Failed, LifeState.NeedsSecret -> true
+    is LifeState.Ready -> fromCache || live == LiveStatus.Offline
+    else -> false
+}

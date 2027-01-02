@@ -233,8 +233,9 @@ public partial class MainWindow : Window
     private async void ConnectSecurity(object sender, RoutedEventArgs e)
     {
         var password = AccountPassword.Password;
-        var secret = AccountKey.Password;
+        var secret = AccountKey.Password.Trim();
         var grant = DeviceGrant.Password.Trim();
+        if (!viewModel.CheckSecurityInput(password, secret, grant)) return;
         AccountPassword.Clear();
         AccountKey.Clear();
         DeviceGrant.Clear();

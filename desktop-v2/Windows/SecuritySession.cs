@@ -4,7 +4,6 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Life.Core;
 
 namespace desktop_v2.Windows;
@@ -12,7 +11,6 @@ namespace desktop_v2.Windows;
 internal sealed class SecuritySession : IDisposable
 {
     private readonly IssuerClient client;
-    private static readonly Regex Token = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
     private readonly Uri issuer;
     private readonly Uri hub;
     private readonly string credential;
@@ -60,7 +58,7 @@ internal sealed class SecuritySession : IDisposable
         await gate.WaitAsync(cancellation);
         try
         {
-            if (!Token.IsMatch(deviceCode)) throw new ArgumentException("Төхөөрөмж зөвшөөрөх кодоо шалгана уу.");
+            if (!IssuerClient.Token.IsMatch(deviceCode)) throw new ArgumentException("Төхөөрөмж зөвшөөрөх кодоо шалгана уу.");
             var grant = await client.Login(password, secretKey, deviceCode, cancellation);
             SaveRefresh(grant);
             return await RestoreTrust(cancellation) ?? await AcceptAccess(grant, cancellation);
@@ -132,7 +130,7 @@ internal sealed class SecuritySession : IDisposable
         return new LifeApiException("Төхөөрөмжийн эрхийг баталгаажуулна уу.", unauthorized: true);
     }
 
-    private string? ReadRefresh() => Credentials.Read(credential) is { } value && Token.IsMatch(value) ? value : null;
+    private string? ReadRefresh() => Credentials.Read(credential) is { } value && IssuerClient.Token.IsMatch(value) ? value : null;
 
     private CngKey? OpenDeviceKey() => CngKey.Exists(keyName) ? CngKey.Open(keyName) : null;
 
@@ -189,7 +187,7 @@ internal sealed class SecuritySession : IDisposable
         try { pending = await Request($"device/{action}/start", new { publicKey = PublicKey(key) }, null, cancellation); }
         catch (AuthorityRejected error) when (error.Code == "device_not_trusted" || (allowOldIssuer && error.Code == "not_found")) { return null; }
         var challenge = pending.GetProperty("challenge").GetString();
-        if (challenge is null || !Token.IsMatch(challenge)) throw new InvalidDataException("Invalid device challenge.");
+        if (challenge is null || !IssuerClient.Token.IsMatch(challenge)) throw new InvalidDataException("Invalid device challenge.");
         var signature = SignDevice(key, action, challenge);
         try { return await Request($"device/{action}/finish", new { challenge, signature }, null, cancellation); }
         catch (AuthorityRejected error) when (error.Code == "device_not_trusted") { return null; }
@@ -198,14 +196,14 @@ internal sealed class SecuritySession : IDisposable
     private void SaveRefresh(JsonElement grant)
     {
         var refresh = grant.GetProperty("refresh").GetString() ?? "";
-        if (!Token.IsMatch(refresh)) throw new InvalidDataException("Invalid session response.");
+        if (!IssuerClient.Token.IsMatch(refresh)) throw new InvalidDataException("Invalid session response.");
         Credentials.Write(credential, refresh);
     }
 
     private async Task<LifeConnection> AcceptAccess(JsonElement grant, CancellationToken cancellation)
     {
         var nextAccess = grant.GetProperty("access").GetString() ?? "";
-        if (!Token.IsMatch(nextAccess)) throw new InvalidDataException("Invalid session response.");
+        if (!IssuerClient.Token.IsMatch(nextAccess)) throw new InvalidDataException("Invalid session response.");
         var requestedAt = Stopwatch.GetTimestamp();
         var self = await Request("me", null, nextAccess, cancellation);
         if (self.GetProperty("environment").GetString() != IssuerClient.Realm || self.GetProperty("platform").GetString() != "windows"

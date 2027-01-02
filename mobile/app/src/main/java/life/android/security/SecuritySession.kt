@@ -8,6 +8,7 @@ import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.ClearCredentialException
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
@@ -76,6 +77,7 @@ private class AndroidAuthority {
             try {
                 client.newCall(request).execute().use { response ->
                     if (response.code in 500..599) throw AuthorityFailure(response.code, "authority_unavailable")
+                    if (response.code == 429) throw AuthorityFailure(429, "try_again_later")
                     val invalid = AuthorityFailure(response.code, "invalid_response")
                     val source = response.body?.source() ?: throw invalid
                     val result = try {
@@ -101,7 +103,7 @@ internal sealed interface SecurityState {
     data object Checking : SecurityState
     data class Locked(val message: String, val googleAccountDenied: Boolean = false) : SecurityState
     data class Unavailable(val message: String) : SecurityState
-    data object GoogleVerified : SecurityState
+    data class GoogleVerified(val expiresAt: Long, val message: String? = null) : SecurityState
     data class Active(val expiresAt: Long) : SecurityState
 }
 
@@ -186,7 +188,8 @@ internal class SecuritySession(
         // A delayed response must not invalidate a replacement grant.
         if (rejectedAccess != null && current?.access != rejectedAccess) return@withLock
         val state = mutable.value
-        if (state is SecurityState.GoogleVerified || (state is SecurityState.Locked && state.googleAccountDenied)) {
+        if (state is SecurityState.GoogleVerified ||
+            (state is SecurityState.Locked && (state.googleAccountDenied || !hasRefresh()))) {
             return@withLock
         }
         try {
@@ -284,9 +287,11 @@ internal class SecuritySession(
                 }
                 return@withLock
             }
-            accountSalt = status.getString("salt")
-            ownerProof = proof.getString("grant")
-            mutable.value = SecurityState.GoogleVerified
+            accountSalt = status.getString("salt").also { require(Vault.decode(it).size == 16) }
+            ownerProof = proof.getString("grant").also { require(issuerToken.matches(it)) }
+            // The issuer grants three minutes from google/finish. It remains
+            // authoritative if the grant expires in transit or is revoked.
+            mutable.value = SecurityState.GoogleVerified(SystemClock.elapsedRealtime() + 180_000L)
         } catch (cancelled: CancellationException) {
             lock("Google баталгаажуулалтыг дахин эхлүүлнэ үү.")
             throw cancelled
@@ -296,8 +301,14 @@ internal class SecuritySession(
     }
 
     suspend fun signIn(password: String, secretKey: String, deviceCode: String) = operations.withLock {
+        val verified = mutable.value as? SecurityState.GoogleVerified ?: return@withLock
         val proof = ownerProof ?: return@withLock
         val salt = accountSalt ?: return@withLock
+        if (SystemClock.elapsedRealtime() >= verified.expiresAt) {
+            lock(GOOGLE_PROOF_EXPIRED)
+            return@withLock
+        }
+        var step = SignInStep.START
         mutable.value = SecurityState.Checking
         try {
             val authentication = withContext(Dispatchers.Default) {
@@ -309,16 +320,25 @@ internal class SecuritySession(
             try {
                 val (wire, local) = withContext(Dispatchers.Default) { NativePake.start(authentication).split('\n', limit = 2) }
                 val pending = api.request("login/start", JSONObject().put("request", wire))
-                val response = withContext(Dispatchers.Default) { NativePake.finish(authentication, local, pending.getString("response")) }
+                val challenge = pending.getString("challenge").also { require(issuerToken.matches(it)) }
+                val reply = pending.getString("response")
+                step = SignInStep.VERIFY_PASSWORD
+                val response = withContext(Dispatchers.Default) { NativePake.finish(authentication, local, reply) }
+                if (SystemClock.elapsedRealtime() >= verified.expiresAt) {
+                    lock(GOOGLE_PROOF_EXPIRED)
+                    return@withLock
+                }
                 withContext(NonCancellable) {
-                    val session = api.request("login/finish", JSONObject()
-                        .put("challenge", pending.getString("challenge")).put("proof", response)
-                        .put("grant", proof).put("deviceGrant", deviceCode))
-                    val refresh = session.getString("refresh")
-                    withContext(Dispatchers.IO) { storage.write(refresh) }
-                    if (!restoreTrust()) confirm(session.getString("access"))
+                    step = SignInStep.SUBMIT
                     ownerProof = null
                     accountSalt = null
+                    val session = api.request("login/finish", JSONObject()
+                        .put("challenge", challenge).put("proof", response)
+                        .put("grant", proof).put("deviceGrant", deviceCode))
+                    val refresh = session.getString("refresh").also { require(issuerToken.matches(it)) }
+                    step = SignInStep.SAVE_SESSION
+                    withContext(Dispatchers.IO) { storage.write(refresh) }
+                    if (!restoreTrust()) confirm(session.getString("access"))
                 }
             } finally {
                 authentication.fill(0)
@@ -326,16 +346,22 @@ internal class SecuritySession(
         } catch (cancelled: CancellationException) {
             if (mutable.value !is SecurityState.Active) lock("Нэвтрэлтийг дахин эхлүүлнэ үү.")
             throw cancelled
-        } catch (error: Exception) {
-            if (hasRefresh()) mutable.value = SecurityState.Unavailable("Нэвтрэх эрхийг шалгаж чадсангүй. Дахин оролдоно уу.")
-            else lock(message(error))
+        } catch (error: Throwable) {
+            if (error !is Exception && error !is LinkageError) throw error
+            if (hasRefresh()) {
+                clearActiveSession()
+                mutable.value = SecurityState.Unavailable("Нэвтрэх эрхийг шалгаж чадсангүй. Дахин оролдоно уу.")
+            } else {
+                val next = verified.failure(step, error, SystemClock.elapsedRealtime())
+                if (next is SecurityState.Locked) lock(next.message) else mutable.value = next
+            }
         }
     }
 
     suspend fun chooseAnother() = operations.withLock {
         try {
             google.clearCredentialState(ClearCredentialStateRequest())
-        } catch (_: GetCredentialException) {
+        } catch (_: ClearCredentialException) {
             // The explicit account chooser remains available.
         }
         lock("Өөр Google хаягаар үргэлжлүүлнэ үү.")
@@ -407,7 +433,7 @@ internal class SecuritySession(
             throw error
         }
         val challenge = pending.getString("challenge")
-        check(challenge.matches(Regex("[A-Za-z0-9_-]{43}")))
+        check(issuerToken.matches(challenge))
         val signature = withContext(Dispatchers.IO) { deviceKey.sign(action, challenge) }
         return try {
             api.request("device/$action/finish", JSONObject().put("challenge", challenge).put("signature", signature))
@@ -473,6 +499,6 @@ internal class SecuritySession(
             "try_again_later" -> "Хэт олон оролдлого хийлээ. Түр хүлээгээд дахин оролдоно уу."
             else -> "Баталгаажуулах боломжгүй байна."
         }
-        else -> "Нууц үг, Secret Key болон зөвшөөрөх кодоо шалгана уу."
+        else -> "Баталгаажуулалтыг дуусгаж чадсангүй. Дахин оролдоно уу."
     }
 }

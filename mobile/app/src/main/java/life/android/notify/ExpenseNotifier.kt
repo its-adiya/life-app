@@ -309,7 +309,7 @@ class ExpenseNotifier(
         NotifyTone.Neutral -> ContextCompat.getColor(context, R.color.notify_warn)
     }
 
-    private fun openActivity(tab: String): PendingIntent {
+    internal fun openActivity(tab: String): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             action = "life.android.OPEN_ACTIVITY"
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP

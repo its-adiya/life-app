@@ -21,9 +21,9 @@
                 <Border x:Name="SignIn" Style="{StaticResource WorkspaceCard}" VerticalAlignment="Top">
                     <StackPanel>
                         <Label Content="_Нууц үг" Target="{Binding ElementName=Password}"/>
-                        <PasswordBox x:Name="Password" MaxLength="1024" Padding="8"/>
+                        <PasswordBox x:Name="Password" MaxLength="1025" Padding="8"/>
                         <Label Content="_Secret Key" Target="{Binding ElementName=Secret}" Margin="0,8,0,0"/>
-                        <PasswordBox x:Name="Secret" MaxLength="51" Padding="8"/>
+                        <PasswordBox x:Name="Secret" MaxLength="128" Padding="8"/>
                         <Button Style="{StaticResource WorkspacePrimary}" Click="Verify" IsDefault="True" Content="Баталгаажуулах"
                                 Margin="0,18,0,0" HorizontalAlignment="Left"/>
                     </StackPanel>

@@ -67,7 +67,7 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
     {
         this.settings = settings;
         this.shortcut = shortcut;
-        RefreshCommand = new ActionCommand(Refresh, () => IsConnected);
+        RefreshCommand = new ActionCommand(Refresh, () => IsConnected || (SecurityV2 && retrySecurity && !Connecting));
         DisconnectCommand = new ActionCommand(Disconnect, () => (IsConnected || SecurityV2) && !Connecting);
         SavePreferencesCommand = new ActionCommand(SavePreferences);
         SaveShortcutCommand = new ActionCommand(SaveShortcut);
@@ -125,6 +125,7 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
         {
             Set(ref connecting, value);
             OnChanged(nameof(CanConnect));
+            RefreshCommand.Update();
             DisconnectCommand.Update();
         }
     }
@@ -479,6 +480,13 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
             Process.Start(new ProcessStartInfo(security.Portal.AbsoluteUri) { UseShellExecute = true });
     }
 
+    public bool CheckSecurityInput(string password, string secretKey, string deviceCode)
+    {
+        if (IssuerClient.InputError(password, secretKey, deviceCode) is not { } message) return true;
+        ConnectionMessage = message;
+        return false;
+    }
+
     public Task<bool> ConnectSecurityAsync(string password, string secretKey, string deviceCode) =>
         OpenSecurityAsync(token => security!.SignIn(password, secretKey, deviceCode, token));
 
@@ -489,6 +497,7 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
         try
         {
             retrySecurity = security.HasRefresh;
+            RefreshCommand.Update();
             if (retrySecurity) await OpenSecurityAsync(security.Reconnect, restoring: true);
         }
         catch (Exception error) when (IsStorageError(error) || error is CryptographicException)
@@ -517,7 +526,7 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
         catch (OperationCanceledException) when (disposed) { return false; }
         catch (Exception error) when (IsStorageError(error) || error is LifeApiException or HttpRequestException
             or OperationCanceledException or CryptographicException or FormatException or InvalidDataException
-            or DllNotFoundException or EntryPointNotFoundException)
+            or DllNotFoundException or EntryPointNotFoundException or KeyNotFoundException or InvalidOperationException)
         {
             // Sign-in can persist the grant before device enrollment or snapshot confirmation fails.
             if (session is null)
@@ -529,8 +538,8 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
                 }
             }
             ConnectionMessage = session is null && retrySecurity
-                ? "Сессийг түр сэргээж чадсангүй. Life автоматаар дахин оролдоно."
-                : "Life бүртгэлээр нэвтэрч чадсангүй. Холболт, нууц үг, түлхүүр болон төхөөрөмжийн кодоо шалгана уу.";
+                ? "Сессийг түр сэргээж чадсангүй. Life автоматаар дахин оролдоно. Та «Шинэчлэх» товчийг дарж болно."
+                : IssuerClient.SignInError(error);
             return false;
         }
         finally { Connecting = false; }
@@ -688,6 +697,11 @@ internal sealed partial class LifeViewModel : INotifyPropertyChanged, IDisposabl
 
     private void Refresh()
     {
+        if (security is not null && session is null && retrySecurity)
+        {
+            _ = ResumeSecurityAsync();
+            return;
+        }
         session?.Refresh();
         remote?.Refresh();
         if (editorRequested)

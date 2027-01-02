@@ -7,6 +7,10 @@
     <string name="channel_listen_desc">Өнөөдрийн зарлага, илүүдэл, үлдсэн төсвийн дүн</string>
     <string name="listen_title">Миний хувийн орон зай</string>
     <string name="listen_text">Эхний өгөгдлийг хүлээж байна</string>
+    <string name="listen_background">Life арын горимд ажиллаж байна</string>
+    <string name="listen_restoring">Нэвтрэх эрхийг шалгаж байна</string>
+    <string name="listen_check_session">Life-ийг нээж нэвтрэх эрхээ шалгана уу</string>
+    <string name="listen_retry">Мэдээлэл авч чадсангүй. Life-ийг нээж дахин оролдоно уу.</string>
     <string name="notify_you_spent">Зарцуулсан</string>
     <string name="notify_daily_limit">Өнөөдрийн хязгаар</string>
     <string name="notify_can_spend">Зарцуулж болох дүн</string>

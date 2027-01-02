@@ -29,6 +29,14 @@ internal static class Vault
 
     internal static string Encode(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+    internal static bool IsValidSecretKey(string value) => ValidKey.IsMatch(value);
+
+    internal static bool IsValidPassword(string value)
+    {
+        try { return Utf8.GetByteCount(value) is >= 1 and <= 1024; }
+        catch (EncoderFallbackException) { return false; }
+    }
+
     internal static byte[] Decode(string value)
     {
         if (!Base64.IsMatch(value)) throw new FormatException("Invalid base64url");
@@ -40,11 +48,11 @@ internal static class Vault
 
     internal static (byte[] Authentication, byte[] Unlock) Derive(string password, string secretKey, byte[] salt)
     {
-        if (!ValidKey.IsMatch(secretKey) || salt.Length != 16) throw new ArgumentException("Invalid account credential format");
+        if (!IsValidSecretKey(secretKey) || salt.Length != 16) throw new ArgumentException("Invalid account credential format");
+        if (!IsValidPassword(password)) throw new ArgumentException("Invalid password length");
         var passwordBytes = Utf8.GetBytes(password);
         try
         {
-            if (passwordBytes.Length is < 1 or > 1024) throw new ArgumentException("Invalid password length");
             var secretBytes = Convert.FromHexString(secretKey[4..].Replace("-", ""));
             try
             {

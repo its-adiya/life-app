@@ -2,6 +2,8 @@ package life.android.notify
 
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -21,9 +23,19 @@ import androidx.core.content.ContextCompat
 import life.android.LifeApp
 import life.android.BuildConfig
 import life.android.R
+import life.android.data.LifeState
 import life.android.data.liveOrNull
 import life.android.data.snapshotOrNull
 import life.android.security.SecurityState
+
+// Keep account details, issuer errors and dashboard contents out of the fallback.
+internal fun listenFallback(session: SecurityState, state: LifeState): Int? = when {
+    session is SecurityState.Unavailable || session is SecurityState.Locked -> R.string.listen_check_session
+    session !is SecurityState.Active -> R.string.listen_restoring
+    state is LifeState.Failed && state.cached == null -> R.string.listen_retry
+    state.snapshotOrNull() == null -> R.string.listen_text
+    else -> null
+}
 
 class ListenService : Service() {
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
@@ -40,10 +52,18 @@ class ListenService : Service() {
         if (BuildConfig.SECURITY_V2) {
             watchingNetwork = runCatching { connectivity.registerDefaultNetworkCallback(network) }.isSuccess
             scope.launch {
-                container.security.state.collect {
-                    if (it is SecurityState.Locked && !container.canRestoreSession()) stopSelf()
-                    else if (active.value && !container.secrets.hasSecret()) showForeground()
-                }
+                combine(container.security.state, container.repository.state, ::listenFallback)
+                    .distinctUntilChanged().collect { fallback ->
+                        if (container.security.state.value is SecurityState.Locked && !container.canRestoreSession()) stopSelf()
+                        else if (active.value && fallback != null) showForeground(fallback)
+                        else if (active.value && !container.prefs.keepListening) showForeground(R.string.listen_background)
+                        else if (active.value && container.secrets.hasSecret()) {
+                            // The fallback shares the dashboard's notification ID,
+                            // so restore it even if the totals have not changed.
+                            val state = container.repository.state.value
+                            state.snapshotOrNull()?.let { container.notifier.updateListen(it, state.liveOrNull(), force = true) }
+                        }
+                    }
             }
         }
         scope.launch {
@@ -68,7 +88,7 @@ class ListenService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
-        if (!showForeground()) {
+        if (!showForeground(R.string.listen_background)) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -83,16 +103,19 @@ class ListenService : Service() {
         active.value = true
         app.container.checkSession()
         app.container.repository.ensureRealtime()
-        if (authorized) {
-            val state = container.repository.state.value
+        val state = container.repository.state.value
+        val fallback = if (BuildConfig.SECURITY_V2) listenFallback(container.security.state.value, state) else null
+        if (fallback != null) {
+            showForeground(fallback)
+        } else if (authorized) {
             container.notifier.updateListen(state.snapshotOrNull(), state.liveOrNull(), force = true)
         }
         return START_STICKY
     }
 
-    private fun showForeground(): Boolean = try {
+    private fun showForeground(text: Int): Boolean = try {
         // Promote before doing any Keystore, session or network work.
-        ServiceCompat.startForeground(this, ExpenseNotifier.LISTEN_ID, fallbackNotification(),
+        ServiceCompat.startForeground(this, ExpenseNotifier.LISTEN_ID, fallbackNotification(text),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         true
     } catch (error: IllegalStateException) {
@@ -115,11 +138,12 @@ class ListenService : Service() {
         )
     }
 
-    private fun fallbackNotification(): Notification =
+    private fun fallbackNotification(text: Int): Notification =
         NotificationCompat.Builder(this, ExpenseNotifier.CHANNEL_LISTEN)
             .setSmallIcon(R.drawable.ic_stat_life)
             .setContentTitle(getString(R.string.listen_title))
-            .setContentText(getString(R.string.listen_text))
+            .setContentText(getString(text))
+            .setContentIntent(container.notifier.openActivity("home"))
             .setOngoing(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

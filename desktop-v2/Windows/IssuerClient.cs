@@ -5,6 +5,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Life.Core;
 using Life.SecurityLab;
 
@@ -15,7 +16,27 @@ namespace desktop_v2.Windows;
 internal sealed class IssuerClient(Uri issuer, bool management) : IDisposable
 {
     internal const string Realm = "life-security-v2-production";
+    internal static readonly Regex Token = new(@"\A[A-Za-z0-9_-]{43}\z", RegexOptions.CultureInvariant);
     private readonly HttpClient http = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = management });
+
+    internal static string? InputError(string password, string secretKey, string? deviceCode)
+    {
+        if (!Vault.IsValidPassword(password)) return "Нууц үгээ оруулна уу. UTF-8 хэлбэрээр 1024 байтаас хэтрэхгүй байна.";
+        if (!Vault.IsValidSecretKey(secretKey)) return "Secret Key нь «LA1-» угтвар, зураасаар тусгаарласан таван тэмдэгттэй 8 бүлгээс бүрдэнэ. 0–9 болон A–F ашиглана уу.";
+        if (deviceCode is not null && !Token.IsMatch(deviceCode)) return "Windows-д зориулсан 43 тэмдэгттэй зөвшөөрөх кодоо бүтнээр нь оруулна уу.";
+        return null;
+    }
+
+    internal static string SignInError(Exception error, bool management = false) => error switch
+    {
+        AuthorityRejected when management => "Нэвтрэлтийг баталгаажуулж чадсангүй. Дахин нэвтэрнэ үү.",
+        AuthorityRejected { LoginRejected: true } => "Нэвтрэлтийг баталгаажуулж чадсангүй. Windows-д зориулсан шинэ зөвшөөрөх код үүсгээд дахин оролдоно уу.",
+        LifeApiException api => api.Message,
+        HttpRequestException { HttpRequestError: HttpRequestError.SecureConnectionError } => "Life серверийн аюулгүй холболтыг баталгаажуулж чадсангүй.",
+        HttpRequestException or OperationCanceledException => "Life серверт холбогдож чадсангүй. Сүлжээгээ шалгаад дахин оролдоно уу.",
+        JsonException or InvalidDataException or KeyNotFoundException or FormatException => "Баталгаажуулах серверээс буруу хариу ирлээ.",
+        _ => "Нэвтрэлтийг дуусгаж чадсангүй. Дахин оролдоно уу.",
+    };
 
     internal async Task<JsonElement> Login(string password, string secretKey, string? deviceCode, CancellationToken cancellation)
     {
@@ -31,8 +52,16 @@ internal sealed class IssuerClient(Uri issuer, bool management) : IDisposable
         {
             var (request, state) = await Task.Run(() => NativePake.Start(keys.Authentication), cancellation);
             var pending = await Request("login/start", new { request }, null, cancellation);
-            var proof = await Task.Run(() => NativePake.Finish(keys.Authentication, state,
-                pending.GetProperty("response").GetString()!, production: true), cancellation);
+            string proof;
+            try
+            {
+                proof = await Task.Run(() => NativePake.Finish(keys.Authentication, state,
+                    pending.GetProperty("response").GetString()!, production: true), cancellation);
+            }
+            catch (CryptographicException)
+            {
+                throw new LifeApiException("Нууц үг болон Secret Key-гээ шалгаад дахин оролдоно уу.");
+            }
             var challenge = pending.GetProperty("challenge").GetString();
             return await Request("login/finish", management ? new { challenge, proof }
                 : new { challenge, proof, deviceGrant = deviceCode }, null, cancellation);
@@ -49,6 +78,10 @@ internal sealed class IssuerClient(Uri issuer, bool management) : IDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+            throw new LifeApiException("Хэт олон оролдлого хийлээ. Түр хүлээгээд дахин оролдоно уу.");
+        if ((int)response.StatusCode >= 500)
+            throw new LifeApiException("Баталгаажуулах үйлчилгээ түр ажиллахгүй байна. Дахин оролдоно уу.");
         using var content = await response.Content.ReadAsStreamAsync(deadline.Token);
         var buffer = new byte[path == "devices" ? 512 * 1024 + 1 : 8193];
         try
@@ -65,8 +98,7 @@ internal sealed class IssuerClient(Uri issuer, bool management) : IDisposable
                 if ((response.StatusCode, code) is (HttpStatusCode.NotFound, "device_not_trusted" or "not_found")
                     or (HttpStatusCode.Forbidden, "reauthentication_required")
                     or (HttpStatusCode.Unauthorized, "authentication_failed")) throw new AuthorityRejected(path, code!);
-                throw new LifeApiException(response.StatusCode == HttpStatusCode.TooManyRequests ? "Түр хүлээгээд дахин оролдоно уу."
-                    : "Life бүртгэлийн баталгаажуулалт амжилтгүй.");
+                throw new LifeApiException("Life бүртгэлийн баталгаажуулалт амжилтгүй.");
             }
             return result.RootElement.Clone();
         }

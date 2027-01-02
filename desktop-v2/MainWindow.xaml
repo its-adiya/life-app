@@ -1051,11 +1051,11 @@
                                 </DockPanel>
                             </Border>
                             <Label Content="_Нууц үг" Target="{Binding ElementName=AccountPassword}"/>
-                            <PasswordBox x:Name="AccountPassword" MaxLength="1024" IsEnabled="{Binding CanConnect}"/>
+                            <PasswordBox x:Name="AccountPassword" MaxLength="1025" IsEnabled="{Binding CanConnect}"/>
                             <Label Content="_Secret Key" Target="{Binding ElementName=AccountKey}"/>
-                            <PasswordBox x:Name="AccountKey" MaxLength="51" IsEnabled="{Binding CanConnect}"/>
+                            <PasswordBox x:Name="AccountKey" MaxLength="128" IsEnabled="{Binding CanConnect}"/>
                             <Label Content="_Төхөөрөмж зөвшөөрөх код" Target="{Binding ElementName=DeviceGrant}"/>
-                            <PasswordBox x:Name="DeviceGrant" MaxLength="43" IsEnabled="{Binding CanConnect}"/>
+                            <PasswordBox x:Name="DeviceGrant" MaxLength="128" IsEnabled="{Binding CanConnect}"/>
                             <WrapPanel Margin="0,10,0,0">
                                 <Button Content="Зөвшөөрөх код үүсгэх" Click="OpenSecurityPortal" Margin="0,0,8,0"/>
                                 <Button Content="_Нэвтрэх" Click="ConnectSecurity" IsEnabled="{Binding CanConnect}" Margin="0,0,8,0"/>

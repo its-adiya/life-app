@@ -47,6 +47,11 @@ public partial class DeviceAccessWindow : Window
     {
         var password = Password.Password;
         var key = Secret.Password.Trim();
+        if (IssuerClient.InputError(password, key, null) is { } message)
+        {
+            Status.Text = message;
+            return;
+        }
         Password.Clear();
         Secret.Clear();
         await client.Login(password, key, null, lifetime.Token);
@@ -99,7 +104,7 @@ public partial class DeviceAccessWindow : Window
                 Devices.ItemsSource = null;
                 Summary.Text = "Төхөөрөмжийн мэдээллийг шинэчилж чадсангүй.";
             }
-            Status.Text = !signedIn ? "Холболт, нууц үг болон Secret Key-гээ шалгана уу."
+            Status.Text = !signedIn ? IssuerClient.SignInError(error, management: true)
                 : error is AuthorityRejected ? "Энэ цонхыг хааж, дахин баталгаажуулна уу."
                 : "Холболтоо шалгаад жагсаалтыг дахин шинэчилнэ үү.";
         }

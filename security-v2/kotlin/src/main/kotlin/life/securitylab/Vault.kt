@@ -39,11 +39,21 @@ object Vault {
         return Base64.getUrlDecoder().decode(value).also { require(encode(it) == value) }
     }
 
+    fun isValidSecretKey(value: String) = validKey.matches(value)
+
+    private fun validPassword(password: String, bytes: ByteArray) =
+        bytes.size in 1..1024 && bytes.toString(Charsets.UTF_8) == password
+
+    fun isValidPassword(value: String): Boolean {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        return try { validPassword(value, bytes) } finally { bytes.fill(0) }
+    }
+
     fun derive(password: String, secretKey: String, salt: ByteArray): AccountKeys {
-        require(validKey.matches(secretKey) && salt.size == 16)
+        require(isValidSecretKey(secretKey) && salt.size == 16)
         val passwordBytes = password.toByteArray(Charsets.UTF_8)
         try {
-            require(passwordBytes.size in 1..1024 && passwordBytes.toString(Charsets.UTF_8) == password)
+            require(validPassword(password, passwordBytes))
             val secret = secretKey.substring(4).replace("-", "").chunked(2).map { it.toInt(16).toByte() }.toByteArray()
             try {
                 val pbkdf = PKCS5S2ParametersGenerator(SHA256Digest())

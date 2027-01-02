@@ -127,6 +127,7 @@ class LifeRepository(
         // Retire WorkManager jobs left by earlier versions of the app.
         RefreshWorker.cancel(appContext)
         bootJob?.cancel()
+        if (BuildConfig.SECURITY_V2) _state.value = LifeState.Booting
         bootJob = scope.launch { boot() }
     }
 
@@ -148,7 +149,7 @@ class LifeRepository(
     private suspend fun boot() {
         try {
             if (!secrets.hasSecret()) {
-                _state.value = LifeState.NeedsSecret
+                missingCredential()
                 return
             }
             val cached = cache.load()
@@ -252,8 +253,10 @@ class LifeRepository(
         }
     }
 
-    fun reconnectRealtime() {
-        if (secrets.hasSecret()) pusher.retryOnNetworkAvailable()
+    fun recoverConnection() {
+        if (!secrets.hasSecret()) return
+        pusher.retryOnNetworkAvailable()
+        if (_state.value.needsRecovery()) documentSync.reconnect()
     }
 
     fun ensureRealtime() {
@@ -307,20 +310,40 @@ class LifeRepository(
         fetchSnapshot(fromUser)
     }
 
-    private suspend fun fetchSnapshot(fromUser: Boolean): Boolean {
-        val secret = secrets.get() ?: run {
+    private fun missingCredential() {
+        if (BuildConfig.SECURITY_V2) {
+            // An expired bearer must never route the user to the legacy secret form.
+            onAuthorizationExpired(null)
+        } else {
             _state.value = LifeState.NeedsSecret
+        }
+    }
+
+    private suspend fun fetchSnapshot(fromUser: Boolean): Boolean {
+        val credential = secrets.mobileCredential() ?: run {
+            missingCredential()
             return false
         }
+        val secret = credential.secret
         if (fromUser) _refreshing.value = true
         val previous = _state.value
         if (previous is LifeState.Failed && previous.cached == null) {
             _state.value = LifeState.Loading(null)
         }
         val baseUrl = prefs.baseUrl
-        val result = withContext(io) { api.fetch(baseUrl, secret) }
-        _refreshing.value = false
-        if (secrets.get() != secret || prefs.baseUrl != baseUrl) return false
+        val result = try {
+            withContext(io) { api.fetch(baseUrl, secret) }
+        } finally {
+            if (fromUser) _refreshing.value = false
+        }
+        val current = secrets.mobileCredential()
+        if (prefs.baseUrl != baseUrl || current?.sessionId != credential.sessionId) return false
+        if (current.secret != secret) {
+            // The same device renewed while the GET was in flight. Do not
+            // apply its predecessor's result or leave the first load waiting.
+            if (BuildConfig.SECURITY_V2) documentSync.reconnect()
+            return false
+        }
         return when (result) {
             is ApiResult.Ok -> {
                 ingest(result.snapshot, fromPusher = false, fromCache = false)

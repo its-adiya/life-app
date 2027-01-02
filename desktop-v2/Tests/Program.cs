@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Life.Core;
 using desktop_v2.ViewModels;
+using desktop_v2.Windows;
 using Velopack;
 
 VelopackApp.Build().SetAutoApplyOnStartup(false).Run();
@@ -26,6 +27,7 @@ TestLoans();
 TestSalaryAndSavings();
 TestRealtimePayload();
 TestIssuerDevices();
+TestSignInInput();
 foreach (var path in new[] { "me", "device/resume/start", "device/resume/finish" })
     Check(!new desktop_v2.Windows.AuthorityRejected(path, "authentication_failed").RejectsRenewal,
         $"A rejected {path} must preserve the saved Windows renewal credential.");
@@ -61,6 +63,27 @@ static void Check(bool condition, string detail)
 {
     if (!condition)
         throw new InvalidOperationException(detail);
+}
+
+static void TestSignInInput()
+{
+    var key = "LA1" + string.Concat(Enumerable.Repeat("-ABCDE", 8));
+    var code = new string('a', 41) + "-_";
+    Check(IssuerClient.InputError(" нууц ", key, code) is null &&
+          IssuerClient.InputError(" ", key, null) is null, "Keep passwords exact and allow management without a device code.");
+    foreach (var invalid in new[] { "", "\ud800", new string('н', 513) })
+        Check(IssuerClient.InputError(invalid, key, code)!.Contains("Нууц үг"), "Reject malformed or oversized UTF-8 before signing in.");
+    Check(IssuerClient.InputError(new string('н', 512), key, code) is null, "Allow 1024 UTF-8 bytes.");
+    foreach (var invalid in new[] { key[..^1], key.ToLowerInvariant(), key.Replace('A', 'А') })
+        Check(IssuerClient.InputError("p", invalid, code)!.Contains("LA1"), "Explain incomplete or non-ASCII keys.");
+    foreach (var invalid in new[] { code[..^1], code + "x", code.Replace('-', '+') })
+        Check(IssuerClient.InputError("p", key, invalid)!.Contains("43"), "Check the whole Windows code.");
+    Check(!IssuerClient.SignInError(new HttpRequestException("sensitive")).Contains("sensitive") &&
+          !IssuerClient.SignInError(new Exception("sensitive")).Contains("Нууц үг"),
+        "Do not expose transport details or blame credentials on an unexpected failure.");
+    var denied = new AuthorityRejected("login/finish", "authentication_failed");
+    Check(IssuerClient.SignInError(denied).Contains("Windows") && !IssuerClient.SignInError(denied, true).Contains("Windows"),
+        "A management login never requires a Windows device code.");
 }
 
 static void TestIssuerDevices()
@@ -335,6 +358,13 @@ static async Task TestIssuerRequests(HttpListener server, string origin, Cancell
     var status = native.Request("status", null, null, token);
     await Reply("/api/windows/status", "{}", false);
     await status;
+    foreach (var (httpStatus, hint) in new[] { (429, "хүлээгээд"), (503, "үйлчилгээ") })
+    {
+        var unavailable = native.Request("status", null, null, token);
+        await Reply("/api/windows/status", "<html>gateway</html>", false, httpStatus);
+        try { await unavailable; throw new InvalidOperationException("Expected issuer failure."); }
+        catch (LifeApiException error) { Check(IssuerClient.SignInError(error).Contains(hint), "Classify non-JSON issuer failures."); }
+    }
 }
 
 static async Task TestGoldHeads()
